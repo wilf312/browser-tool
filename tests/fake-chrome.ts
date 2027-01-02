@@ -42,6 +42,7 @@ export interface FakeChromeOptions {
 /** What a test sees of one `chrome.scripting.executeScript` call. */
 export interface FakeInjection {
   target: { tabId: number };
+  world?: 'MAIN' | 'ISOLATED';
   func: (...args: never[]) => unknown;
   args?: unknown[];
 }

@@ -347,6 +347,38 @@
     "message": "Seiten-URL kopieren",
     "description": "Context menu item that copies the URL of the page."
   },
+  "menu_copy_youtube_transcript": {
+    "message": "Vollständiges Transkript kopieren",
+    "description": "Context menu item on YouTube video pages that copies the full transcript."
+  },
+  "menu_save_youtube_transcript": {
+    "message": "Vollständiges Transkript als Text speichern",
+    "description": "Context menu item on YouTube video pages that saves the full transcript as a UTF-8 text file."
+  },
+  "youtube_transcript_copied": {
+    "message": "Vollständiges Transkript kopiert",
+    "description": "Toast shown after copying the YouTube transcript."
+  },
+  "youtube_transcript_saved": {
+    "message": "Vollständiges Transkript als Text gespeichert",
+    "description": "Toast shown after saving the YouTube transcript as a text file."
+  },
+  "youtube_transcript_none": {
+    "message": "Für dieses Video ist kein Transkript verfügbar",
+    "description": "Toast shown when the YouTube video has no usable captions."
+  },
+  "youtube_transcript_failed": {
+    "message": "Transkript konnte nicht abgerufen werden",
+    "description": "Toast shown when fetching or reading the YouTube transcript failed."
+  },
+  "youtube_transcript_copy_failed": {
+    "message": "Transkript konnte nicht kopiert werden",
+    "description": "Toast shown when writing the YouTube transcript to the clipboard failed."
+  },
+  "youtube_transcript_save_failed": {
+    "message": "Transkript konnte nicht gespeichert werden",
+    "description": "Toast shown when saving the YouTube transcript to a text file failed."
+  },
 
   "feature_path_replace": {
     "message": "Pfad ersetzen",

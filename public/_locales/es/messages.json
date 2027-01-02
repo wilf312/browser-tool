@@ -347,6 +347,38 @@
     "message": "Copiar la URL de la página",
     "description": "Context menu item that copies the URL of the page."
   },
+  "menu_copy_youtube_transcript": {
+    "message": "Copiar la transcripción completa",
+    "description": "Context menu item on YouTube video pages that copies the full transcript."
+  },
+  "menu_save_youtube_transcript": {
+    "message": "Guardar la transcripción completa como texto",
+    "description": "Context menu item on YouTube video pages that saves the full transcript as a UTF-8 text file."
+  },
+  "youtube_transcript_copied": {
+    "message": "Transcripción completa copiada",
+    "description": "Toast shown after copying the YouTube transcript."
+  },
+  "youtube_transcript_saved": {
+    "message": "Transcripción completa guardada como texto",
+    "description": "Toast shown after saving the YouTube transcript as a text file."
+  },
+  "youtube_transcript_none": {
+    "message": "No hay transcripción disponible para este video",
+    "description": "Toast shown when the YouTube video has no usable captions."
+  },
+  "youtube_transcript_failed": {
+    "message": "No se pudo obtener la transcripción",
+    "description": "Toast shown when fetching or reading the YouTube transcript failed."
+  },
+  "youtube_transcript_copy_failed": {
+    "message": "No se pudo copiar la transcripción",
+    "description": "Toast shown when writing the YouTube transcript to the clipboard failed."
+  },
+  "youtube_transcript_save_failed": {
+    "message": "No se pudo guardar la transcripción",
+    "description": "Toast shown when saving the YouTube transcript to a text file failed."
+  },
 
   "feature_path_replace": {
     "message": "Reemplazo de ruta",

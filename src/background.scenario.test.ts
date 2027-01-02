@@ -8,6 +8,12 @@ import { STORAGE_KEY } from './lib/storage';
 import { RELOAD_JOBS_KEY, reloadAlarmName } from './lib/reload-jobs';
 import { COPY_TITLE_MENU_ID, COPY_URL_MENU_ID } from './lib/page-copy';
 import { PATH_REPLACE_STORAGE_KEY } from './lib/path-replace-storage';
+import {
+  COPY_YOUTUBE_TRANSCRIPT_MENU_ID,
+  SAVE_YOUTUBE_TRANSCRIPT_MENU_ID,
+  YOUTUBE_MENU_CONTEXTS,
+  YOUTUBE_VIDEO_URL_PATTERNS,
+} from './lib/youtube-transcript';
 import { installFakeChrome, uninstallFakeChrome, type FakeChrome } from '../tests/fake-chrome';
 
 const RULES = [{ id: '1', from: 'a.atlassian.net', to: 'b.atlassian.net', enabled: true }];
@@ -205,12 +211,12 @@ describe('page copy menu', () => {
     Reflect.deleteProperty(document, 'execCommand');
   });
 
-  it('adds the two items to every context menu when the extension is installed', async () => {
+  it('adds the page copy and YouTube transcript items when the extension is installed', async () => {
     await boot();
 
     chrome.emitRuntime('installed');
 
-    await vi.waitFor(() => expect(chrome.contextMenus.create).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(chrome.contextMenus.create).toHaveBeenCalledTimes(4));
     expect(chrome.contextMenus.removeAll).toHaveBeenCalledBefore(chrome.contextMenus.create);
     expect(chrome.contextMenus.create).toHaveBeenCalledWith({
       id: COPY_TITLE_MENU_ID,
@@ -222,6 +228,18 @@ describe('page copy menu', () => {
       title: 'ページの URL をコピー',
       contexts: ['all'],
     });
+    expect(chrome.contextMenus.create).toHaveBeenCalledWith({
+      id: COPY_YOUTUBE_TRANSCRIPT_MENU_ID,
+      title: '文字起こし全文をコピー',
+      contexts: [...YOUTUBE_MENU_CONTEXTS],
+      documentUrlPatterns: [...YOUTUBE_VIDEO_URL_PATTERNS],
+    });
+    expect(chrome.contextMenus.create).toHaveBeenCalledWith({
+      id: SAVE_YOUTUBE_TRANSCRIPT_MENU_ID,
+      title: '文字起こし全文をテキストで保存',
+      contexts: [...YOUTUBE_MENU_CONTEXTS],
+      documentUrlPatterns: [...YOUTUBE_VIDEO_URL_PATTERNS],
+    });
   });
 
   it('builds the items again when the browser starts up', async () => {
@@ -229,7 +247,7 @@ describe('page copy menu', () => {
 
     chrome.emitRuntime('startup');
 
-    await vi.waitFor(() => expect(chrome.contextMenus.create).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(chrome.contextMenus.create).toHaveBeenCalledTimes(4));
     expect(chrome.contextMenus.removeAll).toHaveBeenCalledTimes(1);
   });
 
@@ -333,5 +351,298 @@ describe('path replace', () => {
 
     await vi.waitFor(() => expect(logged).toHaveBeenCalled());
     expect(logged.mock.calls[0]).toContain(error);
+  });
+});
+
+describe('YouTube transcript menu', () => {
+  const YT_TAB = {
+    id: 21,
+    title: 'TypeScript/入門? - YouTube',
+    url: 'https://www.youtube.com/watch?v=abc123',
+  };
+
+  afterEach(() => {
+    Reflect.deleteProperty(document, 'execCommand');
+  });
+
+  it('copies and saves the exact same transcript body for the selected track', async () => {
+    const copied = await bootWithOffscreen();
+    const downloads: Array<{ filename: string; text: string }> = [];
+    const toasts: Array<{ message: string; isError: boolean }> = [];
+    const requestedUrls: string[][] = [];
+    const readWorlds: Array<string | undefined> = [];
+
+    chrome.scripting.executeScript.mockImplementation(async (injection) => {
+      if (injection.func.name === 'readYouTubeCaptionContext') {
+        readWorlds.push(injection.world);
+        return [
+          {
+            result: {
+              pageUrl: YT_TAB.url,
+              pageTitle: YT_TAB.title,
+              videoId: 'abc123',
+              rawPlayerResponse: {
+                videoDetails: { videoId: 'abc123', title: 'TypeScript/入門: 第1回?' },
+                captions: {
+                  playerCaptionsTracklistRenderer: {
+                    captionTracks: [
+                      {
+                        baseUrl: 'https://www.youtube.com/api/timedtext?v=abc123&lang=ja',
+                        languageCode: 'ja',
+                        vssId: '.ja',
+                      },
+                      {
+                        baseUrl: 'https://www.youtube.com/api/timedtext?v=abc123&lang=en&kind=asr',
+                        languageCode: 'en',
+                        vssId: 'a.en',
+                        kind: 'asr',
+                      },
+                    ],
+                    audioTracks: [{ defaultCaptionTrackIndex: 0 }],
+                    defaultAudioTrackIndex: 0,
+                  },
+                },
+              },
+              selectedTrack: { vssId: 'a.en', languageCode: 'en', kind: 'asr' },
+              tracklist: [],
+              potParams: null,
+            },
+          },
+        ];
+      }
+      if (injection.func.name === 'fetchCaptionBodyInPage') {
+        requestedUrls.push((injection.args?.[0] as string[]) ?? []);
+        return [
+          {
+            result: {
+              ok: true,
+              body: JSON.stringify({
+                events: [
+                  { tStartMs: 4000, segs: [{ utf8: 'Second line' }] },
+                  { tStartMs: 1000, segs: [{ utf8: 'First' }, { utf8: ' line' }] },
+                ],
+              }),
+            },
+          },
+        ];
+      }
+      if (injection.func.name === 'downloadTextInPage') {
+        const [filename, text] = (injection.args ?? []) as [string, string];
+        downloads.push({ filename, text });
+        return [{ result: true }];
+      }
+      if (injection.func.name === 'showToastInPage') {
+        const [message, isError] = (injection.args ?? []) as [string, boolean];
+        toasts.push({ message, isError });
+        return [{ result: undefined }];
+      }
+      return [];
+    });
+
+    chrome.emitMenuClick(
+      { menuItemId: COPY_YOUTUBE_TRANSCRIPT_MENU_ID, pageUrl: YT_TAB.url },
+      YT_TAB,
+    );
+    await vi.waitFor(() => expect(copied).toEqual(['First line\nSecond line']));
+
+    chrome.emitMenuClick(
+      { menuItemId: SAVE_YOUTUBE_TRANSCRIPT_MENU_ID, pageUrl: YT_TAB.url },
+      YT_TAB,
+    );
+    await vi.waitFor(() => expect(downloads).toHaveLength(1));
+
+    expect(readWorlds).toEqual(['MAIN', 'MAIN']);
+    expect(requestedUrls[0][0]).toContain('lang=en');
+    expect(requestedUrls[0][0]).toContain('kind=asr');
+    expect(downloads[0]).toEqual({
+      filename: 'TypeScript 入門 第1回.txt',
+      text: copied[0],
+    });
+    expect(toasts).toEqual([
+      { message: '文字起こし全文をコピーしました', isError: false },
+      { message: '文字起こし全文をテキストで保存しました', isError: false },
+    ]);
+  });
+
+  it('handles SPA navigation by refetching the current video page and never mutating clipboard on missing captions', async () => {
+    await bootWithOffscreen();
+    const toasts: Array<{ message: string; isError: boolean }> = [];
+    const nextUrl = 'https://www.youtube.com/watch?v=nextVid';
+
+    chrome.scripting.executeScript.mockImplementation(async (injection) => {
+      if (injection.func.name === 'readYouTubeCaptionContext') {
+        return [
+          {
+            result: {
+              pageUrl: nextUrl,
+              pageTitle: 'Next Video - YouTube',
+              videoId: 'nextVid',
+              // Stale response from previous video.
+              rawPlayerResponse: {
+                videoDetails: { videoId: 'oldVid', title: 'Old Video' },
+                captions: {
+                  playerCaptionsTracklistRenderer: {
+                    captionTracks: [
+                      {
+                        baseUrl: 'https://www.youtube.com/api/timedtext?v=oldVid&lang=ja',
+                        languageCode: 'ja',
+                      },
+                    ],
+                  },
+                },
+              },
+              selectedTrack: null,
+              tracklist: [],
+              potParams: null,
+            },
+          },
+        ];
+      }
+      if (injection.func.name === 'fetchTextInPage') {
+        return [
+          {
+            result: `<script>var ytInitialPlayerResponse = ${JSON.stringify({
+              videoDetails: { videoId: 'nextVid', title: 'Next Video' },
+              captions: { playerCaptionsTracklistRenderer: { captionTracks: [] } },
+            })};</script>`,
+          },
+        ];
+      }
+      if (injection.func.name === 'showToastInPage') {
+        const [message, isError] = (injection.args ?? []) as [string, boolean];
+        toasts.push({ message, isError });
+        return [{ result: undefined }];
+      }
+      return [];
+    });
+
+    chrome.emitMenuClick(
+      { menuItemId: COPY_YOUTUBE_TRANSCRIPT_MENU_ID, pageUrl: nextUrl },
+      { id: 22, url: nextUrl },
+    );
+
+    await vi.waitFor(() =>
+      expect(toasts).toEqual([
+        { message: 'この動画には利用可能な字幕がありません', isError: true },
+      ]),
+    );
+    expect(chrome.offscreen.createDocument).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the default track and then to the first ASR track when no track is selected', async () => {
+    const copied = await bootWithOffscreen();
+    const requestedUrls: string[][] = [];
+
+    // Case 1: No selected track, defaultCaptionTrackIndex points to index 1.
+    chrome.scripting.executeScript.mockImplementation(async (injection) => {
+      if (injection.func.name === 'readYouTubeCaptionContext') {
+        return [
+          {
+            result: {
+              pageUrl: YT_TAB.url,
+              pageTitle: YT_TAB.title,
+              videoId: 'abc123',
+              rawPlayerResponse: {
+                videoDetails: { videoId: 'abc123', title: 'Default Track Video' },
+                captions: {
+                  playerCaptionsTracklistRenderer: {
+                    captionTracks: [
+                      {
+                        baseUrl: 'https://www.youtube.com/api/timedtext?v=abc123&lang=en',
+                        languageCode: 'en',
+                        vssId: '.en',
+                      },
+                      {
+                        baseUrl: 'https://www.youtube.com/api/timedtext?v=abc123&lang=ja',
+                        languageCode: 'ja',
+                        vssId: '.ja',
+                      },
+                    ],
+                    audioTracks: [{ defaultCaptionTrackIndex: 1, hasDefaultTrack: true }],
+                    defaultAudioTrackIndex: 0,
+                  },
+                },
+              },
+              selectedTrack: null,
+              tracklist: [],
+              potParams: null,
+            },
+          },
+        ];
+      }
+      if (injection.func.name === 'fetchCaptionBodyInPage') {
+        requestedUrls.push((injection.args?.[0] as string[]) ?? []);
+        return [
+          {
+            result: {
+              ok: true,
+              body: '<transcript><text start="1.0">既定トラックの字幕</text></transcript>',
+            },
+          },
+        ];
+      }
+      return [{ result: undefined }];
+    });
+
+    chrome.emitMenuClick(
+      { menuItemId: COPY_YOUTUBE_TRANSCRIPT_MENU_ID, pageUrl: YT_TAB.url },
+      YT_TAB,
+    );
+    await vi.waitFor(() => expect(copied).toEqual(['既定トラックの字幕']));
+    expect(requestedUrls[0][0]).toContain('lang=ja');
+
+    // Case 2: No selected track and no default -> falls back to first (ASR) track.
+    chrome.scripting.executeScript.mockImplementation(async (injection) => {
+      if (injection.func.name === 'readYouTubeCaptionContext') {
+        return [
+          {
+            result: {
+              pageUrl: YT_TAB.url,
+              pageTitle: YT_TAB.title,
+              videoId: 'abc123',
+              rawPlayerResponse: {
+                videoDetails: { videoId: 'abc123', title: 'ASR Only Video' },
+                captions: {
+                  playerCaptionsTracklistRenderer: {
+                    captionTracks: [
+                      {
+                        baseUrl: 'https://www.youtube.com/api/timedtext?v=abc123&lang=ja&kind=asr',
+                        languageCode: 'ja',
+                        vssId: 'a.ja',
+                        kind: 'asr',
+                      },
+                    ],
+                  },
+                },
+              },
+              selectedTrack: null,
+              tracklist: [],
+              potParams: null,
+            },
+          },
+        ];
+      }
+      if (injection.func.name === 'fetchCaptionBodyInPage') {
+        requestedUrls.push((injection.args?.[0] as string[]) ?? []);
+        return [
+          {
+            result: {
+              ok: true,
+              body: JSON.stringify({
+                events: [{ tStartMs: 0, segs: [{ utf8: '自動字幕の本文' }] }],
+              }),
+            },
+          },
+        ];
+      }
+      return [{ result: undefined }];
+    });
+
+    chrome.emitMenuClick(
+      { menuItemId: COPY_YOUTUBE_TRANSCRIPT_MENU_ID, pageUrl: YT_TAB.url },
+      YT_TAB,
+    );
+    await vi.waitFor(() => expect(copied).toEqual(['既定トラックの字幕', '自動字幕の本文']));
+    expect(requestedUrls[1][0]).toContain('kind=asr');
   });
 });

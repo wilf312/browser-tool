@@ -347,6 +347,38 @@
     "message": "ページの URL をコピー",
     "description": "Context menu item that copies the URL of the page."
   },
+  "menu_copy_youtube_transcript": {
+    "message": "文字起こし全文をコピー",
+    "description": "Context menu item on YouTube video pages that copies the full transcript."
+  },
+  "menu_save_youtube_transcript": {
+    "message": "文字起こし全文をテキストで保存",
+    "description": "Context menu item on YouTube video pages that saves the full transcript as a UTF-8 text file."
+  },
+  "youtube_transcript_copied": {
+    "message": "文字起こし全文をコピーしました",
+    "description": "Toast shown after copying the YouTube transcript."
+  },
+  "youtube_transcript_saved": {
+    "message": "文字起こし全文をテキストで保存しました",
+    "description": "Toast shown after saving the YouTube transcript as a text file."
+  },
+  "youtube_transcript_none": {
+    "message": "この動画には利用可能な字幕がありません",
+    "description": "Toast shown when the YouTube video has no usable captions."
+  },
+  "youtube_transcript_failed": {
+    "message": "文字起こしの取得に失敗しました",
+    "description": "Toast shown when fetching or reading the YouTube transcript failed."
+  },
+  "youtube_transcript_copy_failed": {
+    "message": "文字起こしのコピーに失敗しました",
+    "description": "Toast shown when writing the YouTube transcript to the clipboard failed."
+  },
+  "youtube_transcript_save_failed": {
+    "message": "文字起こしの保存に失敗しました",
+    "description": "Toast shown when saving the YouTube transcript to a text file failed."
+  },
 
   "feature_path_replace": {
     "message": "パスの置き換え",
