@@ -347,6 +347,38 @@
     "message": "复制页面 URL",
     "description": "Context menu item that copies the URL of the page."
   },
+  "menu_copy_youtube_transcript": {
+    "message": "复制完整字幕文本",
+    "description": "Context menu item on YouTube video pages that copies the full transcript."
+  },
+  "menu_save_youtube_transcript": {
+    "message": "将完整字幕保存为文本",
+    "description": "Context menu item on YouTube video pages that saves the full transcript as a UTF-8 text file."
+  },
+  "youtube_transcript_copied": {
+    "message": "已复制完整字幕文本",
+    "description": "Toast shown after copying the YouTube transcript."
+  },
+  "youtube_transcript_saved": {
+    "message": "已将完整字幕保存为文本",
+    "description": "Toast shown after saving the YouTube transcript as a text file."
+  },
+  "youtube_transcript_none": {
+    "message": "此视频没有可用的字幕",
+    "description": "Toast shown when the YouTube video has no usable captions."
+  },
+  "youtube_transcript_failed": {
+    "message": "无法获取字幕",
+    "description": "Toast shown when fetching or reading the YouTube transcript failed."
+  },
+  "youtube_transcript_copy_failed": {
+    "message": "无法复制字幕",
+    "description": "Toast shown when writing the YouTube transcript to the clipboard failed."
+  },
+  "youtube_transcript_save_failed": {
+    "message": "无法保存字幕",
+    "description": "Toast shown when saving the YouTube transcript to a text file failed."
+  },
 
   "feature_path_replace": {
     "message": "路径替换",

@@ -13,6 +13,14 @@ import { COPY_TITLE_MENU_ID, COPY_URL_MENU_ID, textToCopy } from './lib/page-cop
 import { writeToClipboard } from './lib/clipboard';
 import { t } from './lib/i18n';
 import { forgetTab, handleTabUpdated } from './lib/path-replace-tabs';
+import {
+  COPY_YOUTUBE_TRANSCRIPT_MENU_ID,
+  SAVE_YOUTUBE_TRANSCRIPT_MENU_ID,
+  YOUTUBE_MENU_CONTEXTS,
+  YOUTUBE_VIDEO_URL_PATTERNS,
+  youtubeTranscriptAction,
+} from './lib/youtube-transcript';
+import { handleYouTubeTranscriptAction } from './lib/youtube-transcript-tabs';
 
 async function refresh(): Promise<void> {
   try {
@@ -58,7 +66,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 // Menu items outlive the worker, so they are created when the extension is
 // installed or updated — after clearing the old ones, whose ids would clash.
 // Startup builds them again so a change of browser language reaches the labels.
-async function setUpPageCopyMenu(): Promise<void> {
+async function setUpContextMenus(): Promise<void> {
   try {
     await chrome.contextMenus.removeAll();
     // `all` includes the toolbar icon's own menu.
@@ -72,19 +80,49 @@ async function setUpPageCopyMenu(): Promise<void> {
       title: t('menu_copy_page_url'),
       contexts: ['all'],
     });
+    chrome.contextMenus.create({
+      id: COPY_YOUTUBE_TRANSCRIPT_MENU_ID,
+      title: t('menu_copy_youtube_transcript'),
+      contexts: [...YOUTUBE_MENU_CONTEXTS],
+      documentUrlPatterns: [...YOUTUBE_VIDEO_URL_PATTERNS],
+    });
+    chrome.contextMenus.create({
+      id: SAVE_YOUTUBE_TRANSCRIPT_MENU_ID,
+      title: t('menu_save_youtube_transcript'),
+      contexts: [...YOUTUBE_MENU_CONTEXTS],
+      documentUrlPatterns: [...YOUTUBE_VIDEO_URL_PATTERNS],
+    });
   } catch (error) {
     console.error('[nanatsudougu] failed to set up the context menu', error);
   }
 }
 
-chrome.runtime.onInstalled.addListener(setUpPageCopyMenu);
-chrome.runtime.onStartup.addListener(setUpPageCopyMenu);
+chrome.runtime.onInstalled.addListener(setUpContextMenus);
+chrome.runtime.onStartup.addListener(setUpContextMenus);
+
+let clipboardCopyGeneration = 0;
 
 // Picking a menu item grants activeTab, which is what lets the tab's title be
-// read here without the `tabs` permission.
+// read and YouTube transcript helpers be run without the `tabs` permission.
 chrome.contextMenus.onClicked.addListener((info, tab) => {
+  const transcriptAction = youtubeTranscriptAction(info.menuItemId);
+  if (transcriptAction !== null) {
+    let isCurrentCopy: (() => boolean) | undefined;
+    if (transcriptAction === 'copy') {
+      const generation = ++clipboardCopyGeneration;
+      isCurrentCopy = () => generation === clipboardCopyGeneration;
+    }
+    handleYouTubeTranscriptAction(transcriptAction, tab, info.pageUrl, isCurrentCopy).catch(
+      (error: unknown) => {
+        console.error('[nanatsudougu] failed to export the YouTube transcript', error);
+      },
+    );
+    return;
+  }
+
   const text = textToCopy(info.menuItemId, { title: tab?.title, url: tab?.url ?? info.pageUrl });
   if (text === null) return;
+  clipboardCopyGeneration++;
   writeToClipboard(text).catch((error: unknown) => {
     console.error('[nanatsudougu] failed to copy to the clipboard', error);
   });
