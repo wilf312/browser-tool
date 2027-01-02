@@ -71,11 +71,6 @@ export interface YouTubeTracklistEntry {
   isDefault?: boolean;
 }
 
-export interface YouTubePotParams {
-  pot: string;
-  potc?: string;
-}
-
 export interface SelectedCaptionTrackResult {
   track: YouTubeCaptionTrack;
   translationLanguageCode?: string;
@@ -100,7 +95,32 @@ export function youtubeTranscriptAction(
 
 function isYouTubeHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
-  return lower === 'youtube.com' || lower.endsWith('.youtube.com');
+  return (
+    lower === 'youtube.com' ||
+    (lower.endsWith('.youtube.com') &&
+      lower.length > '.youtube.com'.length &&
+      !lower.startsWith('.') &&
+      !lower.includes('..'))
+  );
+}
+
+function isAllowedCaptionParsedUrl(parsed: URL): boolean {
+  if (parsed.protocol !== 'https:') return false;
+  if (parsed.username !== '' || parsed.password !== '') return false;
+  if (parsed.port !== '') return false;
+  if (!isYouTubeHost(parsed.hostname)) return false;
+  return parsed.pathname === '/api/timedtext';
+}
+
+/** Allow only HTTPS YouTube `/api/timedtext` endpoints without credentials or custom ports. */
+export function isAllowedCaptionUrl(rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  return isAllowedCaptionParsedUrl(parsed);
 }
 
 /**
@@ -401,7 +421,6 @@ export function buildCaptionFetchUrls(
   pageUrl: string,
   options: {
     translationLanguageCode?: string;
-    potParams?: YouTubePotParams | null;
   } = {},
 ): string[] {
   let parsedBase: URL;
@@ -413,53 +432,36 @@ export function buildCaptionFetchUrls(
     return [];
   }
 
+  if (!isAllowedCaptionParsedUrl(parsedBase)) return [];
+
   if (options.translationLanguageCode) {
     parsedBase.searchParams.set('tlang', options.translationLanguageCode);
   }
 
+  const canUsePageOrigin =
+    parsedPage.protocol === 'https:' &&
+    parsedPage.username === '' &&
+    parsedPage.password === '' &&
+    parsedPage.port === '' &&
+    isYouTubeHost(parsedPage.hostname);
+
   const sameOriginOverride =
-    parsedBase.origin !== parsedPage.origin &&
-    isYouTubeHost(parsedBase.hostname) &&
-    isYouTubeHost(parsedPage.hostname)
-      ? parsedPage.origin
-      : undefined;
+    canUsePageOrigin && parsedBase.origin !== parsedPage.origin ? parsedPage.origin : undefined;
 
   const origins: Array<string | undefined> = sameOriginOverride
     ? [sameOriginOverride, undefined]
     : [undefined];
 
-  const hasPotAlready = parsedBase.searchParams.has('pot');
-  const extraPot = !hasPotAlready && options.potParams?.pot ? options.potParams : null;
-
   const seen = new Set<string>();
   const urls: string[] = [];
   const push = (url: string) => {
-    if (seen.has(url)) return;
+    if (!isAllowedCaptionUrl(url) || seen.has(url)) return;
     seen.add(url);
     urls.push(url);
   };
 
   for (const origin of origins) {
-    if (extraPot) {
-      push(
-        withParams(
-          parsedBase,
-          { fmt: 'json3', pot: extraPot.pot, ...(extraPot.potc ? { potc: extraPot.potc } : {}) },
-          origin,
-        ),
-      );
-    }
     push(withParams(parsedBase, { fmt: 'json3' }, origin));
-
-    if (extraPot) {
-      push(
-        withParams(
-          parsedBase,
-          { fmt: 'srv3', pot: extraPot.pot, ...(extraPot.potc ? { potc: extraPot.potc } : {}) },
-          origin,
-        ),
-      );
-    }
     push(withParams(parsedBase, { fmt: 'srv3' }, origin));
     push(withParams(parsedBase, { fmt: undefined }, origin));
   }
@@ -515,25 +517,8 @@ interface Cue {
 }
 
 function sortCues(cues: readonly Cue[]): Cue[] {
-  if (cues.length <= 1) return [...cues];
-  const mid = Math.floor(cues.length / 2);
-  const left = sortCues(cues.slice(0, mid));
-  const right = sortCues(cues.slice(mid));
-  const merged: Cue[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < left.length && j < right.length) {
-    const a = left[i];
-    const b = right[j];
-    if (a.orderMs < b.orderMs || (a.orderMs === b.orderMs && a.index <= b.index)) {
-      merged.push(a);
-      i++;
-    } else {
-      merged.push(b);
-      j++;
-    }
-  }
-  return merged.concat(left.slice(i), right.slice(j));
+  // oxlint-disable-next-line unicorn/no-array-sort -- ES2022 target lacks Array#toSorted; copy preserves immutability
+  return [...cues].sort((a, b) => a.orderMs - b.orderMs || a.index - b.index);
 }
 
 function formatCues(cues: readonly Cue[]): string | null {
@@ -586,58 +571,193 @@ function readNumericAttribute(attrs: string, pattern: RegExp): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
-function stripXmlTags(fragment: string): string {
-  return fragment.replace(/<[^>]+>/g, '');
-}
-
 /**
- * Parse a YouTube timedtext XML payload (`<transcript><text>` or
- * `<timedtext><body><p><s>`) without relying on `DOMParser`.
+ * Parse a well-formed YouTube timedtext XML payload (`<transcript><text>` or
+ * `<timedtext><body><p><s>`) without relying on `DOMParser`. Rejects HTML,
+ * other XML document types, and truncated or malformed XML.
  */
 export function parseXmlTranscript(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('<')) return null;
+  const source = raw.trim();
+  if (!source.startsWith('<')) return null;
+
+  const len = source.length;
+  let pos = 0;
+
+  const skipWhitespace = () => {
+    while (pos < len && /\s/.test(source[pos])) pos++;
+  };
+
+  // Allow optional leading XML declaration and comments only.
+  let seenXmlDecl = false;
+  while (pos < len) {
+    skipWhitespace();
+    if (source.startsWith('<!--', pos)) {
+      const end = source.indexOf('-->', pos + 4);
+      if (end === -1) return null;
+      pos = end + 3;
+    } else if (!seenXmlDecl && source.startsWith('<?xml', pos)) {
+      const afterDecl = source[pos + 5];
+      if (afterDecl !== '?' && !/\s/.test(afterDecl ?? '')) return null;
+      const end = source.indexOf('?>', pos + 5);
+      if (end === -1) return null;
+      pos = end + 2;
+      seenXmlDecl = true;
+    } else {
+      break;
+    }
+  }
+
+  if (pos >= len || source[pos] !== '<') return null;
+
+  const stack: string[] = [];
+  let rootName: 'transcript' | 'timedtext' | null = null;
 
   const cues: Cue[] = [];
   let lastOrderMs = 0;
+  let cueIndex = 0;
 
-  // Format 1: srv3 `<p t="..." d="..."><s>...</s></p>`
-  const pPattern = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
-  let match: RegExpExecArray | null;
-  let index = 0;
-  while ((match = pPattern.exec(trimmed)) !== null) {
-    const tMs = readNumericAttribute(match[1], ATTR_T_PATTERN);
-    const orderMs = tMs ?? lastOrderMs;
-    lastOrderMs = orderMs;
+  let cueDepth: number | null = null;
+  let cueOrderMs = 0;
+  let cueBuf: string[] = [];
 
-    const inner = match[2];
-    const sPattern = /<s\b[^>]*>([\s\S]*?)<\/s>/gi;
-    const segments: string[] = [];
-    let sMatch: RegExpExecArray | null;
-    while ((sMatch = sPattern.exec(inner)) !== null) {
-      segments.push(stripXmlTags(sMatch[1]));
+  const pushText = (text: string) => {
+    if (cueDepth === null || !text) return;
+    cueBuf.push(text);
+  };
+
+  const finishCue = () => {
+    const text = normalizeCueText(cueBuf.join(''));
+    if (text) cues.push({ orderMs: cueOrderMs, index: cueIndex, text });
+    cueIndex++;
+    cueDepth = null;
+    cueBuf = [];
+  };
+
+  while (pos < len) {
+    if (source[pos] !== '<') {
+      if (stack.length === 0) {
+        if (!/\s/.test(source[pos])) return null;
+        pos++;
+        continue;
+      }
+      const nextTag = source.indexOf('<', pos);
+      if (nextTag === -1) return null;
+      const rawText = source.slice(pos, nextTag);
+      if (cueDepth !== null) pushText(decodeHtmlEntities(rawText));
+      pos = nextTag;
+      continue;
     }
-    const combined = segments.length > 0 ? segments.join('') : stripXmlTags(inner);
-    const text = normalizeCueText(decodeHtmlEntities(combined));
-    if (text) cues.push({ orderMs, index, text });
-    index++;
+
+    if (source.startsWith('<!--', pos)) {
+      const end = source.indexOf('-->', pos + 4);
+      if (end === -1) return null;
+      pos = end + 3;
+      continue;
+    }
+
+    if (source.startsWith('<![CDATA[', pos)) {
+      if (stack.length === 0) return null;
+      const end = source.indexOf(']]>', pos + 9);
+      if (end === -1) return null;
+      if (cueDepth !== null) pushText(source.slice(pos + 9, end));
+      pos = end + 3;
+      continue;
+    }
+
+    if (source.startsWith('<!', pos) || source.startsWith('<?', pos)) {
+      return null;
+    }
+
+    const isClose = source[pos + 1] === '/';
+    let cursor = pos + (isClose ? 2 : 1);
+    const nameStart = cursor;
+    while (cursor < len && /[A-Za-z0-9_.:-]/.test(source[cursor])) cursor++;
+    const tagName = source.slice(nameStart, cursor);
+    if (!tagName || !/^[A-Za-z_]/.test(tagName)) return null;
+
+    if (isClose) {
+      while (cursor < len && /\s/.test(source[cursor])) cursor++;
+      if (cursor >= len || source[cursor] !== '>') return null;
+      if (stack.length === 0 || stack[stack.length - 1] !== tagName) return null;
+
+      if (cueDepth !== null && stack.length === cueDepth) {
+        finishCue();
+      }
+
+      stack.pop();
+      pos = cursor + 1;
+      continue;
+    }
+
+    if (
+      cursor < len &&
+      source[cursor] !== '>' &&
+      source[cursor] !== '/' &&
+      !/\s/.test(source[cursor])
+    ) {
+      return null;
+    }
+
+    if (rootName !== null && stack.length === 0) return null;
+    if (rootName === null) {
+      if (tagName !== 'transcript' && tagName !== 'timedtext') return null;
+      rootName = tagName;
+    }
+
+    const attrsStart = cursor;
+    let quote: string | null = null;
+    let selfClosing = false;
+    while (cursor < len) {
+      const ch = source[cursor];
+      if (quote) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '<') {
+        return null;
+      } else if (ch === '/') {
+        if (source[cursor + 1] !== '>') return null;
+        selfClosing = true;
+        cursor++;
+        break;
+      } else if (ch === '>') {
+        break;
+      }
+      cursor++;
+    }
+    if (quote !== null || cursor >= len || source[cursor] !== '>') return null;
+
+    const attrs = source.slice(attrsStart, selfClosing ? cursor - 1 : cursor);
+
+    if (!selfClosing) {
+      stack.push(tagName);
+      if (
+        cueDepth === null &&
+        rootName === 'transcript' &&
+        tagName === 'text' &&
+        stack.length === 2
+      ) {
+        const startSec = readNumericAttribute(attrs, ATTR_START_PATTERN);
+        cueOrderMs = startSec !== null ? Math.round(startSec * 1000) : lastOrderMs;
+        lastOrderMs = cueOrderMs;
+        cueDepth = stack.length;
+      } else if (
+        cueDepth === null &&
+        rootName === 'timedtext' &&
+        tagName === 'p' &&
+        stack.includes('body')
+      ) {
+        const tMs = readNumericAttribute(attrs, ATTR_T_PATTERN);
+        cueOrderMs = tMs ?? lastOrderMs;
+        lastOrderMs = cueOrderMs;
+        cueDepth = stack.length;
+      }
+    }
+
+    pos = cursor + 1;
   }
 
-  if (cues.length > 0) return formatCues(cues);
-
-  // Format 2: classic `<transcript><text start="..." dur="...">...</text></transcript>`
-  lastOrderMs = 0;
-  index = 0;
-  const textPattern = /<text\b([^>]*)>([\s\S]*?)<\/text>/gi;
-  while ((match = textPattern.exec(trimmed)) !== null) {
-    const startSec = readNumericAttribute(match[1], ATTR_START_PATTERN);
-    const orderMs = startSec !== null ? Math.round(startSec * 1000) : lastOrderMs;
-    lastOrderMs = orderMs;
-
-    const text = normalizeCueText(decodeHtmlEntities(stripXmlTags(match[2])));
-    if (text) cues.push({ orderMs, index, text });
-    index++;
-  }
+  if (rootName === null || stack.length !== 0) return null;
 
   return formatCues(cues);
 }

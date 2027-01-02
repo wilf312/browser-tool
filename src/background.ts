@@ -100,19 +100,29 @@ async function setUpContextMenus(): Promise<void> {
 chrome.runtime.onInstalled.addListener(setUpContextMenus);
 chrome.runtime.onStartup.addListener(setUpContextMenus);
 
+let clipboardCopyGeneration = 0;
+
 // Picking a menu item grants activeTab, which is what lets the tab's title be
 // read and YouTube transcript helpers be run without the `tabs` permission.
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   const transcriptAction = youtubeTranscriptAction(info.menuItemId);
   if (transcriptAction !== null) {
-    handleYouTubeTranscriptAction(transcriptAction, tab, info.pageUrl).catch((error: unknown) => {
-      console.error('[nanatsudougu] failed to export the YouTube transcript', error);
-    });
+    let isCurrentCopy: (() => boolean) | undefined;
+    if (transcriptAction === 'copy') {
+      const generation = ++clipboardCopyGeneration;
+      isCurrentCopy = () => generation === clipboardCopyGeneration;
+    }
+    handleYouTubeTranscriptAction(transcriptAction, tab, info.pageUrl, isCurrentCopy).catch(
+      (error: unknown) => {
+        console.error('[nanatsudougu] failed to export the YouTube transcript', error);
+      },
+    );
     return;
   }
 
   const text = textToCopy(info.menuItemId, { title: tab?.title, url: tab?.url ?? info.pageUrl });
   if (text === null) return;
+  clipboardCopyGeneration++;
   writeToClipboard(text).catch((error: unknown) => {
     console.error('[nanatsudougu] failed to copy to the clipboard', error);
   });

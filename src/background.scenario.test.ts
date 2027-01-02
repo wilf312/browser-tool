@@ -52,6 +52,29 @@ function addedHosts(call: number): unknown[] {
   );
 }
 
+function stubCaptionTab(videoId: string, text: string, defer: boolean) {
+  const url = `https://www.youtube.com/watch?v=${videoId}`;
+  return {
+    url,
+    playerResponse: {
+      videoDetails: { videoId, title: `Title ${videoId}` },
+      captions: {
+        playerCaptionsTracklistRenderer: {
+          captionTracks: [
+            {
+              baseUrl: `https://www.youtube.com/api/timedtext?v=${videoId}&lang=ja`,
+              languageCode: 'ja',
+              vssId: '.ja',
+            },
+          ],
+        },
+      },
+    },
+    body: JSON.stringify({ events: [{ tStartMs: 0, segs: [{ utf8: text }] }] }),
+    defer,
+  };
+}
+
 beforeEach(() => {
   chrome = installFakeChrome({ storage: { [STORAGE_KEY]: RULES }, dynamicRules: [{ id: 3 }] });
 });
@@ -371,8 +394,13 @@ describe('YouTube transcript menu', () => {
     const toasts: Array<{ message: string; isError: boolean }> = [];
     const requestedUrls: string[][] = [];
     const readWorlds: Array<string | undefined> = [];
+    const urlWorlds: Array<string | undefined> = [];
 
     chrome.scripting.executeScript.mockImplementation(async (injection) => {
+      if (injection.func.name === 'readCurrentPageUrlInPage') {
+        urlWorlds.push(injection.world);
+        return [{ result: YT_TAB.url }];
+      }
       if (injection.func.name === 'readYouTubeCaptionContext') {
         readWorlds.push(injection.world);
         return [
@@ -405,7 +433,6 @@ describe('YouTube transcript menu', () => {
               },
               selectedTrack: { vssId: 'a.en', languageCode: 'en', kind: 'asr' },
               tracklist: [],
-              potParams: null,
             },
           },
         ];
@@ -452,6 +479,7 @@ describe('YouTube transcript menu', () => {
     await vi.waitFor(() => expect(downloads).toHaveLength(1));
 
     expect(readWorlds).toEqual(['MAIN', 'MAIN']);
+    expect(urlWorlds).toEqual(['ISOLATED', 'ISOLATED', 'ISOLATED', 'ISOLATED']);
     expect(requestedUrls[0][0]).toContain('lang=en');
     expect(requestedUrls[0][0]).toContain('kind=asr');
     expect(downloads[0]).toEqual({
@@ -470,6 +498,9 @@ describe('YouTube transcript menu', () => {
     const nextUrl = 'https://www.youtube.com/watch?v=nextVid';
 
     chrome.scripting.executeScript.mockImplementation(async (injection) => {
+      if (injection.func.name === 'readCurrentPageUrlInPage') {
+        return [{ result: nextUrl }];
+      }
       if (injection.func.name === 'readYouTubeCaptionContext') {
         return [
           {
@@ -493,7 +524,6 @@ describe('YouTube transcript menu', () => {
               },
               selectedTrack: null,
               tracklist: [],
-              potParams: null,
             },
           },
         ];
@@ -535,6 +565,9 @@ describe('YouTube transcript menu', () => {
 
     // Case 1: No selected track, defaultCaptionTrackIndex points to index 1.
     chrome.scripting.executeScript.mockImplementation(async (injection) => {
+      if (injection.func.name === 'readCurrentPageUrlInPage') {
+        return [{ result: YT_TAB.url }];
+      }
       if (injection.func.name === 'readYouTubeCaptionContext') {
         return [
           {
@@ -565,7 +598,6 @@ describe('YouTube transcript menu', () => {
               },
               selectedTrack: null,
               tracklist: [],
-              potParams: null,
             },
           },
         ];
@@ -593,6 +625,9 @@ describe('YouTube transcript menu', () => {
 
     // Case 2: No selected track and no default -> falls back to first (ASR) track.
     chrome.scripting.executeScript.mockImplementation(async (injection) => {
+      if (injection.func.name === 'readCurrentPageUrlInPage') {
+        return [{ result: YT_TAB.url }];
+      }
       if (injection.func.name === 'readYouTubeCaptionContext') {
         return [
           {
@@ -617,7 +652,6 @@ describe('YouTube transcript menu', () => {
               },
               selectedTrack: null,
               tracklist: [],
-              potParams: null,
             },
           },
         ];
@@ -644,5 +678,235 @@ describe('YouTube transcript menu', () => {
     );
     await vi.waitFor(() => expect(copied).toEqual(['既定トラックの字幕', '自動字幕の本文']));
     expect(requestedUrls[1][0]).toContain('kind=asr');
+  });
+
+  it('aborts without touching the clipboard when the tab switches video before output', async () => {
+    const copied = await bootWithOffscreen();
+    const urls = [YT_TAB.url, 'https://www.youtube.com/watch?v=switched999'];
+    let urlReads = 0;
+
+    chrome.scripting.executeScript.mockImplementation(async (injection) => {
+      if (injection.func.name === 'readCurrentPageUrlInPage') {
+        urlReads++;
+        return [{ result: urls.shift() }];
+      }
+      if (injection.func.name === 'readYouTubeCaptionContext') {
+        return [
+          {
+            result: {
+              pageUrl: YT_TAB.url,
+              pageTitle: YT_TAB.title,
+              videoId: 'abc123',
+              rawPlayerResponse: {
+                videoDetails: { videoId: 'abc123', title: 'Initial Video' },
+                captions: {
+                  playerCaptionsTracklistRenderer: {
+                    captionTracks: [
+                      {
+                        baseUrl: 'https://www.youtube.com/api/timedtext?v=abc123&lang=ja',
+                        languageCode: 'ja',
+                        vssId: '.ja',
+                      },
+                    ],
+                  },
+                },
+              },
+              selectedTrack: null,
+              tracklist: [],
+            },
+          },
+        ];
+      }
+      if (injection.func.name === 'fetchCaptionBodyInPage') {
+        return [
+          {
+            result: {
+              ok: true,
+              body: JSON.stringify({ events: [{ tStartMs: 0, segs: [{ utf8: 'stale' }] }] }),
+            },
+          },
+        ];
+      }
+      return [{ result: undefined }];
+    });
+
+    chrome.emitMenuClick(
+      { menuItemId: COPY_YOUTUBE_TRANSCRIPT_MENU_ID, pageUrl: YT_TAB.url },
+      YT_TAB,
+    );
+
+    await vi.waitFor(() => expect(urlReads).toBe(2));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(copied).toEqual([]);
+    expect(chrome.offscreen.createDocument).not.toHaveBeenCalled();
+  });
+
+  it('invalidates an in-flight transcript copy when a newer copy action (title, URL, or transcript) runs', async () => {
+    const copied = await bootWithOffscreen();
+    const toasts: Array<{ message: string; isError: boolean }> = [];
+    const deferredFetches: Array<() => void> = [];
+
+    const tabs = new Map([
+      [101, stubCaptionTab('slowA', 'stale transcript A', true)],
+      [102, stubCaptionTab('slowB', 'stale transcript B', true)],
+      [103, stubCaptionTab('slowC', 'stale transcript C', true)],
+      [104, stubCaptionTab('fastD', 'fresh transcript D', false)],
+    ]);
+
+    chrome.scripting.executeScript.mockImplementation(async (injection) => {
+      const entry = tabs.get(injection.target.tabId);
+      if (injection.func.name === 'readCurrentPageUrlInPage') {
+        return [{ result: entry?.url }];
+      }
+      if (injection.func.name === 'readYouTubeCaptionContext') {
+        return [
+          {
+            result: entry
+              ? {
+                  pageUrl: entry.url,
+                  pageTitle: `${entry.playerResponse.videoDetails.title} - YouTube`,
+                  videoId: entry.playerResponse.videoDetails.videoId,
+                  rawPlayerResponse: entry.playerResponse,
+                  selectedTrack: null,
+                  tracklist: [],
+                }
+              : undefined,
+          },
+        ];
+      }
+      if (injection.func.name === 'fetchCaptionBodyInPage') {
+        if (entry?.defer) {
+          await new Promise<void>((resolve) => {
+            deferredFetches.push(resolve);
+          });
+        }
+        return [{ result: { ok: true, body: entry?.body } }];
+      }
+      if (injection.func.name === 'showToastInPage') {
+        const [message, isError] = (injection.args ?? []) as [string, boolean];
+        toasts.push({ message, isError });
+        return [{ result: undefined }];
+      }
+      return [];
+    });
+
+    // 1. Copy page title invalidates an in-flight transcript copy.
+    const tabA = { id: 101, url: tabs.get(101)!.url, title: 'Video A - YouTube' };
+    chrome.emitMenuClick({ menuItemId: COPY_YOUTUBE_TRANSCRIPT_MENU_ID, pageUrl: tabA.url }, tabA);
+    await vi.waitFor(() => expect(deferredFetches).toHaveLength(1));
+
+    chrome.emitMenuClick({ menuItemId: COPY_TITLE_MENU_ID, pageUrl: tabA.url }, tabA);
+    await vi.waitFor(() => expect(copied).toEqual(['Video A - YouTube']));
+
+    deferredFetches.shift()!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(copied).toEqual(['Video A - YouTube']);
+    expect(toasts).toEqual([]);
+
+    // 2. Copy page URL invalidates an in-flight transcript copy.
+    const tabB = { id: 102, url: tabs.get(102)!.url, title: 'Video B - YouTube' };
+    chrome.emitMenuClick({ menuItemId: COPY_YOUTUBE_TRANSCRIPT_MENU_ID, pageUrl: tabB.url }, tabB);
+    await vi.waitFor(() => expect(deferredFetches).toHaveLength(1));
+
+    chrome.emitMenuClick({ menuItemId: COPY_URL_MENU_ID, pageUrl: tabB.url }, tabB);
+    await vi.waitFor(() => expect(copied).toEqual(['Video A - YouTube', tabB.url]));
+
+    deferredFetches.shift()!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(copied).toEqual(['Video A - YouTube', tabB.url]);
+    expect(toasts).toEqual([]);
+
+    // 3. A newer transcript copy invalidates an older in-flight transcript copy.
+    const tabC = { id: 103, url: tabs.get(103)!.url, title: 'Video C - YouTube' };
+    const tabD = { id: 104, url: tabs.get(104)!.url, title: 'Video D - YouTube' };
+    chrome.emitMenuClick({ menuItemId: COPY_YOUTUBE_TRANSCRIPT_MENU_ID, pageUrl: tabC.url }, tabC);
+    await vi.waitFor(() => expect(deferredFetches).toHaveLength(1));
+
+    chrome.emitMenuClick({ menuItemId: COPY_YOUTUBE_TRANSCRIPT_MENU_ID, pageUrl: tabD.url }, tabD);
+    await vi.waitFor(() =>
+      expect(copied).toEqual(['Video A - YouTube', tabB.url, 'fresh transcript D']),
+    );
+
+    deferredFetches.shift()!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(copied).toEqual(['Video A - YouTube', tabB.url, 'fresh transcript D']);
+    expect(toasts).toEqual([{ message: '文字起こし全文をコピーしました', isError: false }]);
+  });
+
+  it('does not invalidate an in-flight transcript copy when saving a transcript', async () => {
+    const copied = await bootWithOffscreen();
+    const downloads: Array<{ filename: string; text: string }> = [];
+    let releaseCopyFetch!: () => void;
+    let copyFetchStarted = false;
+
+    chrome.scripting.executeScript.mockImplementation(async (injection) => {
+      if (injection.func.name === 'readCurrentPageUrlInPage') {
+        return [{ result: YT_TAB.url }];
+      }
+      if (injection.func.name === 'readYouTubeCaptionContext') {
+        return [
+          {
+            result: {
+              pageUrl: YT_TAB.url,
+              pageTitle: YT_TAB.title,
+              videoId: 'abc123',
+              rawPlayerResponse: {
+                videoDetails: { videoId: 'abc123', title: 'Keep Copy' },
+                captions: {
+                  playerCaptionsTracklistRenderer: {
+                    captionTracks: [
+                      {
+                        baseUrl: 'https://www.youtube.com/api/timedtext?v=abc123&lang=ja',
+                        languageCode: 'ja',
+                        vssId: '.ja',
+                      },
+                    ],
+                  },
+                },
+              },
+              selectedTrack: null,
+              tracklist: [],
+            },
+          },
+        ];
+      }
+      if (injection.func.name === 'fetchCaptionBodyInPage') {
+        if (!copyFetchStarted) {
+          copyFetchStarted = true;
+          await new Promise<void>((resolve) => {
+            releaseCopyFetch = resolve;
+          });
+        }
+        return [
+          {
+            result: {
+              ok: true,
+              body: JSON.stringify({ events: [{ tStartMs: 0, segs: [{ utf8: 'still copied' }] }] }),
+            },
+          },
+        ];
+      }
+      if (injection.func.name === 'downloadTextInPage') {
+        const [filename, text] = (injection.args ?? []) as [string, string];
+        downloads.push({ filename, text });
+        return [{ result: true }];
+      }
+      return [{ result: undefined }];
+    });
+
+    chrome.emitMenuClick(
+      { menuItemId: COPY_YOUTUBE_TRANSCRIPT_MENU_ID, pageUrl: YT_TAB.url },
+      YT_TAB,
+    );
+    await vi.waitFor(() => expect(copyFetchStarted).toBe(true));
+
+    chrome.emitMenuClick(
+      { menuItemId: SAVE_YOUTUBE_TRANSCRIPT_MENU_ID, pageUrl: YT_TAB.url },
+      YT_TAB,
+    );
+    await vi.waitFor(() => expect(downloads).toHaveLength(1));
+
+    releaseCopyFetch();
+    await vi.waitFor(() => expect(copied).toEqual(['still copied']));
   });
 });

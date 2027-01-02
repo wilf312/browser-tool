@@ -8,6 +8,7 @@ import {
   decodeHtmlEntities,
   extractPlayerResponseFromHtml,
   extractYouTubeVideoId,
+  isAllowedCaptionUrl,
   normalizePlayerResponse,
   parseJson3Transcript,
   parseTranscript,
@@ -329,7 +330,26 @@ describe('selectCaptionTrack', () => {
   });
 });
 
-describe('buildCaptionFetchUrls', () => {
+describe('isAllowedCaptionUrl & buildCaptionFetchUrls', () => {
+  it('allows only HTTPS YouTube /api/timedtext URLs without credentials or custom ports', () => {
+    expect(isAllowedCaptionUrl('https://www.youtube.com/api/timedtext?v=abc&lang=ja')).toBe(true);
+    expect(isAllowedCaptionUrl('https://m.youtube.com/api/timedtext?v=abc')).toBe(true);
+    expect(isAllowedCaptionUrl('https://youtube.com/api/timedtext?v=abc')).toBe(true);
+
+    expect(isAllowedCaptionUrl('http://www.youtube.com/api/timedtext?v=abc')).toBe(false);
+    expect(isAllowedCaptionUrl('https://evil.example/api/timedtext?v=abc')).toBe(false);
+    expect(isAllowedCaptionUrl('https://evil-youtube.com/api/timedtext?v=abc')).toBe(false);
+    expect(isAllowedCaptionUrl('https://youtube.com.evil.com/api/timedtext?v=abc')).toBe(false);
+    expect(isAllowedCaptionUrl('https://www.youtube.com/watch?v=abc')).toBe(false);
+    expect(isAllowedCaptionUrl('https://www.youtube.com/api/timedtext/extra?v=abc')).toBe(false);
+    expect(isAllowedCaptionUrl('https://www.youtube.com/api/timedtext/?v=abc')).toBe(false);
+    expect(isAllowedCaptionUrl('https://www.youtube.com:8443/api/timedtext?v=abc')).toBe(false);
+    expect(isAllowedCaptionUrl('https://user:pass@www.youtube.com/api/timedtext?v=abc')).toBe(
+      false,
+    );
+    expect(isAllowedCaptionUrl('not a url')).toBe(false);
+  });
+
   it('prefers JSON3, then srv3, then raw XML', () => {
     const urls = buildCaptionFetchUrls(
       'https://www.youtube.com/api/timedtext?v=abc&lang=ja',
@@ -342,32 +362,17 @@ describe('buildCaptionFetchUrls', () => {
     ]);
   });
 
-  it('prepends PO-token URLs when potParams are present and baseUrl lacks pot', () => {
+  it('appends tlang when translationLanguageCode is provided', () => {
     const urls = buildCaptionFetchUrls(
       'https://www.youtube.com/api/timedtext?v=abc&lang=ja',
       'https://www.youtube.com/watch?v=abc',
-      { translationLanguageCode: 'en', potParams: { pot: 'tok123', potc: '1' } },
+      { translationLanguageCode: 'en' },
     );
 
-    expect(urls[0]).toBe(
-      'https://www.youtube.com/api/timedtext?v=abc&lang=ja&tlang=en&fmt=json3&pot=tok123&potc=1',
-    );
-    expect(urls[1]).toBe('https://www.youtube.com/api/timedtext?v=abc&lang=ja&tlang=en&fmt=json3');
-    expect(urls[2]).toBe(
-      'https://www.youtube.com/api/timedtext?v=abc&lang=ja&tlang=en&fmt=srv3&pot=tok123&potc=1',
-    );
-  });
-
-  it('does not overwrite an existing pot parameter in baseUrl', () => {
-    const urls = buildCaptionFetchUrls(
-      'https://www.youtube.com/api/timedtext?v=abc&lang=ja&pot=existing',
-      'https://www.youtube.com/watch?v=abc',
-      { potParams: { pot: 'other' } },
-    );
     expect(urls).toEqual([
-      'https://www.youtube.com/api/timedtext?v=abc&lang=ja&pot=existing&fmt=json3',
-      'https://www.youtube.com/api/timedtext?v=abc&lang=ja&pot=existing&fmt=srv3',
-      'https://www.youtube.com/api/timedtext?v=abc&lang=ja&pot=existing',
+      'https://www.youtube.com/api/timedtext?v=abc&lang=ja&tlang=en&fmt=json3',
+      'https://www.youtube.com/api/timedtext?v=abc&lang=ja&tlang=en&fmt=srv3',
+      'https://www.youtube.com/api/timedtext?v=abc&lang=ja&tlang=en',
     ]);
   });
 
@@ -380,7 +385,42 @@ describe('buildCaptionFetchUrls', () => {
     expect(urls).toContain('https://www.youtube.com/api/timedtext?v=abc&lang=ja&fmt=json3');
   });
 
-  it('returns an empty list for invalid URLs', () => {
+  it('resolves relative /api/timedtext only on HTTPS YouTube pages and rejects disallowed caption URLs', () => {
+    expect(
+      buildCaptionFetchUrls('/api/timedtext?v=abc&lang=ja', 'https://www.youtube.com/watch?v=abc'),
+    ).toEqual([
+      'https://www.youtube.com/api/timedtext?v=abc&lang=ja&fmt=json3',
+      'https://www.youtube.com/api/timedtext?v=abc&lang=ja&fmt=srv3',
+      'https://www.youtube.com/api/timedtext?v=abc&lang=ja',
+    ]);
+
+    expect(
+      buildCaptionFetchUrls('/api/timedtext?v=abc&lang=ja', 'http://www.youtube.com/watch?v=abc'),
+    ).toEqual([]);
+    expect(
+      buildCaptionFetchUrls(
+        'http://www.youtube.com/api/timedtext?v=abc&lang=ja',
+        'https://www.youtube.com/watch?v=abc',
+      ),
+    ).toEqual([]);
+    expect(
+      buildCaptionFetchUrls(
+        'https://evil.example/api/timedtext?v=abc&lang=ja',
+        'https://www.youtube.com/watch?v=abc',
+      ),
+    ).toEqual([]);
+    expect(
+      buildCaptionFetchUrls(
+        'https://www.youtube.com/watch?v=abc',
+        'https://www.youtube.com/watch?v=abc',
+      ),
+    ).toEqual([]);
+    expect(
+      buildCaptionFetchUrls(
+        '//evil.example/api/timedtext?v=abc&lang=ja',
+        'https://www.youtube.com/watch?v=abc',
+      ),
+    ).toEqual([]);
     expect(buildCaptionFetchUrls('http://[::1', 'not a url')).toEqual([]);
   });
 });
@@ -448,6 +488,21 @@ describe('parseJson3Transcript / parseXmlTranscript / parseTranscript', () => {
     `;
     expect(parseTranscript(srv3)).toBe('First &amp; "early"\nHello world\nPlain text \'ok\'');
 
+    // Text outside <s> inside <p> (prefix, spaces, punctuation, entities, suffix) is preserved,
+    // and cues sharing a timestamp keep their original spoken order.
+    const srv3Mixed = `
+      <timedtext format="3">
+        <body>
+          <p t="2000">Before &amp; <s>middle</s> after</p>
+          <p t="1000">Prefix: <s>Hello</s> <s>world</s>!</p>
+          <p t="2000"><s>Line 1</s>&#10;<s>Line 2</s></p>
+        </body>
+      </timedtext>
+    `;
+    expect(parseTranscript(srv3Mixed)).toBe(
+      'Prefix: Hello world!\nBefore & middle after\nLine 1\nLine 2',
+    );
+
     const classic = `
       <?xml version="1.0" encoding="utf-8" ?>
       <transcript>
@@ -470,6 +525,33 @@ describe('parseJson3Transcript / parseXmlTranscript / parseTranscript', () => {
     ).toBeNull();
     expect(parseXmlTranscript('not xml')).toBeNull();
     expect(parseXmlTranscript('<transcript></transcript>')).toBeNull();
+  });
+
+  it('rejects HTML pages and truncated or malformed XML', () => {
+    expect(
+      parseTranscript('<!DOCTYPE html><html><body><p>Sign in required</p></body></html>'),
+    ).toBeNull();
+    expect(parseTranscript('<html><body><p>Access denied</p></body></html>')).toBeNull();
+    expect(
+      parseTranscript('<!-- <transcript> --><html><body><p>Blocked</p></body></html>'),
+    ).toBeNull();
+    expect(parseXmlTranscript('<p t="0">Fragment</p>')).toBeNull();
+    expect(parseXmlTranscript('<svg><text start="0">Logo</text></svg>')).toBeNull();
+    // Truncated srv3 / classic XML payloads must not become partial transcripts.
+    expect(parseXmlTranscript('<timedtext format="3"><body><p t="0"><s>Hello</s></p>')).toBeNull();
+    expect(
+      parseXmlTranscript('<timedtext format="3"><body><p t="0"><s>Hello</s></p><p t="1000"><s>Cut'),
+    ).toBeNull();
+    expect(
+      parseXmlTranscript('<timedtext format="3"><body><p t="0"><s>Mismatch</p></body></timedtext>'),
+    ).toBeNull();
+    expect(parseXmlTranscript('<transcript><text start="0">Hello</text>')).toBeNull();
+    expect(
+      parseXmlTranscript('<transcript><text start="0">Hello</text><text start="1">Cut'),
+    ).toBeNull();
+    expect(
+      parseXmlTranscript('<transcript><text start="0">Hello</text></transcript>trailing'),
+    ).toBeNull();
   });
 });
 

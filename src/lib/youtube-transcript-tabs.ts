@@ -1,9 +1,10 @@
 /**
  * Runs the YouTube transcript copy / save flow against the clicked tab.
  *
- * The injected functions below (`readYouTubeCaptionContext`, `fetchTextInPage`,
- * `fetchCaptionBodyInPage`, `downloadTextInPage`, `showToastInPage`) are passed
- * to `chrome.scripting.executeScript({ func })`, so each one is completely
+ * The injected functions below (`readCurrentPageUrlInPage`,
+ * `readYouTubeCaptionContext`, `fetchTextInPage`, `fetchCaptionBodyInPage`,
+ * `downloadTextInPage`, `showToastInPage`) are passed to
+ * `chrome.scripting.executeScript({ func })`, so each one is completely
  * self-contained and never references module-level bindings or imports.
  *
  * Fetching captions and saving the UTF-8 `.txt` file inside the YouTube tab
@@ -22,7 +23,6 @@ import {
   normalizePlayerResponse,
   parseTranscript,
   selectCaptionTrack,
-  type YouTubePotParams,
   type YouTubeSelectedTrack,
   type YouTubeTracklistEntry,
   type YouTubeTranscriptAction,
@@ -37,7 +37,6 @@ export interface YouTubePageContext {
   rawPlayerResponse: unknown;
   selectedTrack: YouTubeSelectedTrack | null;
   tracklist: YouTubeTracklistEntry[];
-  potParams: YouTubePotParams | null;
 }
 
 export interface CaptionFetchResult {
@@ -49,6 +48,14 @@ export interface ClickedTabInfo {
   id?: number;
   url?: string;
   title?: string;
+}
+
+/**
+ * Injected into the tab's `ISOLATED` world to read the authoritative current
+ * `location.href` without relying on page-world state. Self-contained.
+ */
+export function readCurrentPageUrlInPage(): string {
+  return location.href;
 }
 
 /**
@@ -397,26 +404,6 @@ export function readYouTubeCaptionContext(): YouTubePageContext {
     };
   }
 
-  let potParams: YouTubePotParams | null = null;
-  if (videoId && typeof performance?.getEntriesByType === 'function') {
-    const entries = performance.getEntriesByType('resource');
-    for (let index = entries.length - 1; index >= 0; index--) {
-      const name = entries[index]?.name;
-      if (!name || !name.includes('/api/timedtext')) continue;
-      try {
-        const parsed = new URL(name);
-        if (parsed.searchParams.get('v') !== videoId) continue;
-        const pot = parsed.searchParams.get('pot');
-        if (!pot) continue;
-        const potc = parsed.searchParams.get('potc') ?? undefined;
-        potParams = potc ? { pot, potc } : { pot };
-        break;
-      } catch {
-        // Ignore malformed resource names.
-      }
-    }
-  }
-
   return {
     pageUrl,
     pageTitle,
@@ -424,7 +411,6 @@ export function readYouTubeCaptionContext(): YouTubePageContext {
     rawPlayerResponse,
     selectedTrack,
     tracklist,
-    potParams,
   };
 }
 
@@ -434,7 +420,10 @@ export function readYouTubeCaptionContext(): YouTubePageContext {
  */
 export async function fetchTextInPage(url: string): Promise<string | null> {
   try {
-    const response = await fetch(url, { credentials: 'include' });
+    const response = await fetch(url, {
+      credentials: 'include',
+      signal: AbortSignal.timeout(8000),
+    });
     if (!response.ok) return null;
     return await response.text();
   } catch {
@@ -444,16 +433,48 @@ export async function fetchTextInPage(url: string): Promise<string | null> {
 
 /**
  * Injected into the tab to fetch the first valid non-empty caption payload from
- * candidate timedtext URLs (handling empty PO-token responses and format
- * fallbacks in one round trip). Self-contained.
+ * candidate HTTPS YouTube `/api/timedtext` URLs with `redirect: 'error'`,
+ * rejecting HTML responses and truncated/malformed XML. Self-contained.
  */
 export async function fetchCaptionBodyInPage(urls: string[]): Promise<CaptionFetchResult> {
   const tryIndex = async (index: number): Promise<CaptionFetchResult> => {
     if (index >= urls.length) return { ok: false };
     const url = urls[index];
+
+    let allowed = false;
     try {
-      const response = await fetch(url, { credentials: 'include' });
-      if (response.ok) {
+      const parsed = new URL(url);
+      const host = parsed.hostname.toLowerCase();
+      const isYouTube =
+        host === 'youtube.com' ||
+        (host.endsWith('.youtube.com') &&
+          host.length > '.youtube.com'.length &&
+          !host.startsWith('.') &&
+          !host.includes('..'));
+      allowed =
+        parsed.protocol === 'https:' &&
+        parsed.username === '' &&
+        parsed.password === '' &&
+        parsed.port === '' &&
+        isYouTube &&
+        parsed.pathname === '/api/timedtext';
+    } catch {
+      allowed = false;
+    }
+    if (!allowed) return tryIndex(index + 1);
+
+    try {
+      const response = await fetch(url, {
+        credentials: 'include',
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
+      });
+      const contentType = response.headers.get('content-type') ?? '';
+      if (
+        response.ok &&
+        !response.redirected &&
+        !/\b(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType)
+      ) {
         const body = (await response.text()).trim();
         if (body) {
           const expectsJson = /[?&]fmt=json3(?:&|$)/.test(url);
@@ -473,12 +494,175 @@ export async function fetchCaptionBodyInPage(urls: string[]): Promise<CaptionFet
                 // Fall through to the next candidate.
               }
             }
-          } else if (
-            body.startsWith('<') &&
-            !/^<!doctype\s+html|^<html\b/i.test(body) &&
-            /<(?:transcript|timedtext)\b/i.test(body)
-          ) {
-            return { ok: true, body };
+          } else if (body.startsWith('<')) {
+            const len = body.length;
+            let pos = 0;
+            let xmlValid = true;
+            let seenXmlDecl = false;
+
+            while (pos < len) {
+              while (pos < len && /\s/.test(body[pos])) pos++;
+              if (body.startsWith('<!--', pos)) {
+                const end = body.indexOf('-->', pos + 4);
+                if (end === -1) {
+                  xmlValid = false;
+                  break;
+                }
+                pos = end + 3;
+              } else if (!seenXmlDecl && body.startsWith('<?xml', pos)) {
+                const afterDecl = body[pos + 5];
+                if (afterDecl !== '?' && !/\s/.test(afterDecl ?? '')) {
+                  xmlValid = false;
+                  break;
+                }
+                const end = body.indexOf('?>', pos + 5);
+                if (end === -1) {
+                  xmlValid = false;
+                  break;
+                }
+                pos = end + 2;
+                seenXmlDecl = true;
+              } else {
+                break;
+              }
+            }
+
+            if (xmlValid && pos < len && body[pos] === '<') {
+              const stack: string[] = [];
+              let rootName: string | null = null;
+
+              while (pos < len) {
+                if (body[pos] !== '<') {
+                  if (stack.length === 0) {
+                    if (!/\s/.test(body[pos])) {
+                      xmlValid = false;
+                      break;
+                    }
+                    pos++;
+                    continue;
+                  }
+                  const nextTag = body.indexOf('<', pos);
+                  if (nextTag === -1) {
+                    xmlValid = false;
+                    break;
+                  }
+                  pos = nextTag;
+                  continue;
+                }
+
+                if (body.startsWith('<!--', pos)) {
+                  const end = body.indexOf('-->', pos + 4);
+                  if (end === -1) {
+                    xmlValid = false;
+                    break;
+                  }
+                  pos = end + 3;
+                  continue;
+                }
+
+                if (body.startsWith('<![CDATA[', pos)) {
+                  if (stack.length === 0) {
+                    xmlValid = false;
+                    break;
+                  }
+                  const end = body.indexOf(']]>', pos + 9);
+                  if (end === -1) {
+                    xmlValid = false;
+                    break;
+                  }
+                  pos = end + 3;
+                  continue;
+                }
+
+                if (body.startsWith('<!', pos) || body.startsWith('<?', pos)) {
+                  xmlValid = false;
+                  break;
+                }
+
+                const isClose = body[pos + 1] === '/';
+                let cursor = pos + (isClose ? 2 : 1);
+                const nameStart = cursor;
+                while (cursor < len && /[A-Za-z0-9_.:-]/.test(body[cursor])) cursor++;
+                const tagName = body.slice(nameStart, cursor);
+                if (!tagName || !/^[A-Za-z_]/.test(tagName)) {
+                  xmlValid = false;
+                  break;
+                }
+
+                if (isClose) {
+                  while (cursor < len && /\s/.test(body[cursor])) cursor++;
+                  if (
+                    cursor >= len ||
+                    body[cursor] !== '>' ||
+                    stack.length === 0 ||
+                    stack[stack.length - 1] !== tagName
+                  ) {
+                    xmlValid = false;
+                    break;
+                  }
+                  stack.pop();
+                  pos = cursor + 1;
+                  continue;
+                }
+
+                if (
+                  cursor < len &&
+                  body[cursor] !== '>' &&
+                  body[cursor] !== '/' &&
+                  !/\s/.test(body[cursor])
+                ) {
+                  xmlValid = false;
+                  break;
+                }
+
+                if (rootName !== null && stack.length === 0) {
+                  xmlValid = false;
+                  break;
+                }
+                if (rootName === null) {
+                  if (tagName !== 'transcript' && tagName !== 'timedtext') {
+                    xmlValid = false;
+                    break;
+                  }
+                  rootName = tagName;
+                }
+
+                let quote: string | null = null;
+                let selfClosing = false;
+                while (cursor < len) {
+                  const ch = body[cursor];
+                  if (quote) {
+                    if (ch === quote) quote = null;
+                  } else if (ch === '"' || ch === "'") {
+                    quote = ch;
+                  } else if (ch === '<') {
+                    xmlValid = false;
+                    break;
+                  } else if (ch === '/') {
+                    if (body[cursor + 1] !== '>') {
+                      xmlValid = false;
+                      break;
+                    }
+                    selfClosing = true;
+                    cursor++;
+                    break;
+                  } else if (ch === '>') {
+                    break;
+                  }
+                  cursor++;
+                }
+                if (!xmlValid || quote !== null || cursor >= len || body[cursor] !== '>') {
+                  xmlValid = false;
+                  break;
+                }
+                if (!selfClosing) stack.push(tagName);
+                pos = cursor + 1;
+              }
+
+              if (xmlValid && rootName !== null && stack.length === 0) {
+                return { ok: true, body };
+              }
+            }
           }
         }
       }
@@ -592,22 +776,49 @@ export async function handleYouTubeTranscriptAction(
   action: YouTubeTranscriptAction,
   tab: ClickedTabInfo | undefined,
   pageUrl?: string,
+  isCurrentCopy: () => boolean = () => true,
 ): Promise<void> {
+  const isStaleCopy = () => action === 'copy' && !isCurrentCopy();
   const tabId = tab?.id;
   if (tabId === undefined) return;
+
+  const clickedUrl = pageUrl !== undefined ? pageUrl : tab?.url;
+  const videoId = extractYouTubeVideoId(clickedUrl);
+  if (!clickedUrl || !videoId) {
+    if (!isStaleCopy()) await notifyTab(tabId, t('youtube_transcript_failed'), true);
+    return;
+  }
+
+  let currentUrl: string | undefined;
+  try {
+    currentUrl = await runInTab(tabId, 'ISOLATED', readCurrentPageUrlInPage);
+  } catch (error) {
+    console.error('[nanatsudougu] failed to read YouTube page URL', error);
+    if (!isStaleCopy()) await notifyTab(tabId, t('youtube_transcript_failed'), true);
+    return;
+  }
+
+  if (isStaleCopy()) return;
+  if (!currentUrl || extractYouTubeVideoId(currentUrl) !== videoId) {
+    return;
+  }
 
   let context: YouTubePageContext | undefined;
   try {
     context = await runInTab(tabId, 'MAIN', readYouTubeCaptionContext);
   } catch (error) {
     console.error('[nanatsudougu] failed to read YouTube caption context', error);
+    if (!isStaleCopy()) await notifyTab(tabId, t('youtube_transcript_failed'), true);
     return;
   }
 
-  const resolvedUrl = context?.pageUrl || tab?.url || pageUrl;
-  const videoId = context?.videoId ?? extractYouTubeVideoId(resolvedUrl);
-  if (!context || !resolvedUrl || !videoId) {
+  if (isStaleCopy()) return;
+  if (!context) {
     await notifyTab(tabId, t('youtube_transcript_failed'), true);
+    return;
+  }
+
+  if (extractYouTubeVideoId(context.pageUrl) !== videoId || context.videoId !== videoId) {
     return;
   }
 
@@ -617,20 +828,21 @@ export async function handleYouTubeTranscriptAction(
   if (!playerResponse) {
     let html: string | null | undefined;
     try {
-      html = await runInTab(tabId, 'ISOLATED', fetchTextInPage, [resolvedUrl]);
+      html = await runInTab(tabId, 'ISOLATED', fetchTextInPage, [currentUrl]);
     } catch (error) {
       console.error('[nanatsudougu] failed to fetch YouTube watch page', error);
-      await notifyTab(tabId, t('youtube_transcript_failed'), true);
+      if (!isStaleCopy()) await notifyTab(tabId, t('youtube_transcript_failed'), true);
       return;
     }
 
+    if (isStaleCopy()) return;
     if (!html) {
       await notifyTab(tabId, t('youtube_transcript_failed'), true);
       return;
     }
 
     const fetchedResponse = extractPlayerResponseFromHtml(html);
-    if (!fetchedResponse || (fetchedResponse.videoId && fetchedResponse.videoId !== videoId)) {
+    if (!fetchedResponse || fetchedResponse.videoId !== videoId) {
       await notifyTab(tabId, t('youtube_transcript_failed'), true);
       return;
     }
@@ -643,9 +855,8 @@ export async function handleYouTubeTranscriptAction(
     return;
   }
 
-  const urls = buildCaptionFetchUrls(selected.track.baseUrl, resolvedUrl, {
+  const urls = buildCaptionFetchUrls(selected.track.baseUrl, currentUrl, {
     translationLanguageCode: selected.translationLanguageCode,
-    potParams: context.potParams,
   });
   if (urls.length === 0) {
     await notifyTab(tabId, t('youtube_transcript_failed'), true);
@@ -657,10 +868,11 @@ export async function handleYouTubeTranscriptAction(
     fetched = await runInTab(tabId, 'ISOLATED', fetchCaptionBodyInPage, [urls]);
   } catch (error) {
     console.error('[nanatsudougu] failed to fetch YouTube captions', error);
-    await notifyTab(tabId, t('youtube_transcript_failed'), true);
+    if (!isStaleCopy()) await notifyTab(tabId, t('youtube_transcript_failed'), true);
     return;
   }
 
+  if (isStaleCopy()) return;
   if (!fetched?.ok || !fetched.body) {
     await notifyTab(tabId, t('youtube_transcript_failed'), true);
     return;
@@ -672,14 +884,29 @@ export async function handleYouTubeTranscriptAction(
     return;
   }
 
+  let latestUrl: string | undefined;
+  try {
+    latestUrl = await runInTab(tabId, 'ISOLATED', readCurrentPageUrlInPage);
+  } catch (error) {
+    console.error('[nanatsudougu] failed to re-check YouTube page URL', error);
+    return;
+  }
+
+  if (isStaleCopy()) return;
+  if (extractYouTubeVideoId(latestUrl) !== videoId) {
+    return;
+  }
+
   if (action === 'copy') {
+    if (isStaleCopy()) return;
     try {
       await writeToClipboard(transcript);
     } catch (error) {
       console.error('[nanatsudougu] failed to copy YouTube transcript', error);
-      await notifyTab(tabId, t('youtube_transcript_copy_failed'), true);
+      if (!isStaleCopy()) await notifyTab(tabId, t('youtube_transcript_copy_failed'), true);
       return;
     }
+    if (isStaleCopy()) return;
     await notifyTab(tabId, t('youtube_transcript_copied'), false);
     return;
   }
