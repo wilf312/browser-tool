@@ -33,6 +33,7 @@ export const TOAST_ID = 'nanatsudougu-youtube-transcript-toast';
 export interface YouTubePageContext {
   pageUrl: string;
   pageTitle: string;
+  panelText?: string;
   videoId: string | null;
   rawPlayerResponse: unknown;
   selectedTrack: YouTubeSelectedTrack | null;
@@ -404,9 +405,33 @@ export function readYouTubeCaptionContext(): YouTubePageContext {
     };
   }
 
+  // YouTube keeps collapsed panels in the DOM across watch-page navigations.
+  const watch = document.querySelector('ytd-watch-flexy[video-id]');
+  const panel = document.querySelector(
+    'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-searchable-transcript"][visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"]',
+  );
+  let panelText = '';
+  if (
+    panel &&
+    !panel.closest('[hidden], [aria-hidden="true"]') &&
+    (!watch || watch.getAttribute('video-id') === videoId) &&
+    (matchedPlayer || watch)
+  ) {
+    const search = panel.querySelector<HTMLInputElement>('input');
+    if (!search?.value.trim()) {
+      const lines = panel.querySelectorAll<HTMLElement>(
+        'ytd-transcript-segment-renderer .segment-text, yt-transcript-segment-view-model .yt-core-attributed-string',
+      );
+      panelText = Array.from(lines, (line) => (line.innerText ?? line.textContent).trim())
+        .filter(Boolean)
+        .join('\n');
+    }
+  }
+
   return {
     pageUrl,
     pageTitle,
+    panelText,
     videoId,
     rawPlayerResponse,
     selectedTrack,
@@ -767,61 +792,13 @@ async function notifyTab(tabId: number, message: string, isError: boolean): Prom
   }
 }
 
-/**
- * Execute either the copy or save action for the current YouTube video tab.
- * Both actions use the exact same resolved transcript text and never mutate
- * the clipboard or download an empty file when captions are missing or fail.
- */
-export async function handleYouTubeTranscriptAction(
-  action: YouTubeTranscriptAction,
-  tab: ClickedTabInfo | undefined,
-  pageUrl?: string,
-  isCurrentCopy: () => boolean = () => true,
-): Promise<void> {
-  const isStaleCopy = () => action === 'copy' && !isCurrentCopy();
-  const tabId = tab?.id;
-  if (tabId === undefined) return;
-
-  const clickedUrl = pageUrl !== undefined ? pageUrl : tab?.url;
-  const videoId = extractYouTubeVideoId(clickedUrl);
-  if (!clickedUrl || !videoId) {
-    if (!isStaleCopy()) await notifyTab(tabId, t('youtube_transcript_failed'), true);
-    return;
-  }
-
-  let currentUrl: string | undefined;
-  try {
-    currentUrl = await runInTab(tabId, 'ISOLATED', readCurrentPageUrlInPage);
-  } catch (error) {
-    console.error('[nanatsudougu] failed to read YouTube page URL', error);
-    if (!isStaleCopy()) await notifyTab(tabId, t('youtube_transcript_failed'), true);
-    return;
-  }
-
-  if (isStaleCopy()) return;
-  if (!currentUrl || extractYouTubeVideoId(currentUrl) !== videoId) {
-    return;
-  }
-
-  let context: YouTubePageContext | undefined;
-  try {
-    context = await runInTab(tabId, 'MAIN', readYouTubeCaptionContext);
-  } catch (error) {
-    console.error('[nanatsudougu] failed to read YouTube caption context', error);
-    if (!isStaleCopy()) await notifyTab(tabId, t('youtube_transcript_failed'), true);
-    return;
-  }
-
-  if (isStaleCopy()) return;
-  if (!context) {
-    await notifyTab(tabId, t('youtube_transcript_failed'), true);
-    return;
-  }
-
-  if (extractYouTubeVideoId(context.pageUrl) !== videoId || context.videoId !== videoId) {
-    return;
-  }
-
+async function fetchTranscript(
+  tabId: number,
+  currentUrl: string,
+  videoId: string,
+  context: YouTubePageContext,
+  isStaleCopy: () => boolean,
+) {
   const inlineResponse = normalizePlayerResponse(context.rawPlayerResponse);
   let playerResponse = inlineResponse?.videoId === videoId ? inlineResponse : null;
 
@@ -878,11 +855,75 @@ export async function handleYouTubeTranscriptAction(
     return;
   }
 
-  const transcript = parseTranscript(fetched.body);
+  const transcript = parseTranscript(fetched.body) ?? undefined;
   if (!transcript) {
     await notifyTab(tabId, t('youtube_transcript_none'), true);
     return;
   }
+
+  return { transcript, title: playerResponse.title };
+}
+
+/**
+ * Execute either the copy or save action for the current YouTube video tab.
+ * Both actions use the exact same resolved transcript text and never mutate
+ * the clipboard or download an empty file when captions are missing or fail.
+ */
+export async function handleYouTubeTranscriptAction(
+  action: YouTubeTranscriptAction,
+  tab: ClickedTabInfo | undefined,
+  pageUrl?: string,
+  isCurrentCopy: () => boolean = () => true,
+): Promise<void> {
+  const isStaleCopy = () => action === 'copy' && !isCurrentCopy();
+  const tabId = tab?.id;
+  if (tabId === undefined) return;
+
+  const clickedUrl = pageUrl !== undefined ? pageUrl : tab?.url;
+  const videoId = extractYouTubeVideoId(clickedUrl);
+  if (!clickedUrl || !videoId) {
+    if (!isStaleCopy()) await notifyTab(tabId, t('youtube_transcript_failed'), true);
+    return;
+  }
+
+  let currentUrl: string | undefined;
+  try {
+    currentUrl = await runInTab(tabId, 'ISOLATED', readCurrentPageUrlInPage);
+  } catch (error) {
+    console.error('[nanatsudougu] failed to read YouTube page URL', error);
+    if (!isStaleCopy()) await notifyTab(tabId, t('youtube_transcript_failed'), true);
+    return;
+  }
+
+  if (isStaleCopy()) return;
+  if (!currentUrl || extractYouTubeVideoId(currentUrl) !== videoId) {
+    return;
+  }
+
+  let context: YouTubePageContext | undefined;
+  try {
+    context = await runInTab(tabId, 'MAIN', readYouTubeCaptionContext);
+  } catch (error) {
+    console.error('[nanatsudougu] failed to read YouTube caption context', error);
+    if (!isStaleCopy()) await notifyTab(tabId, t('youtube_transcript_failed'), true);
+    return;
+  }
+
+  if (isStaleCopy()) return;
+  if (!context) {
+    await notifyTab(tabId, t('youtube_transcript_failed'), true);
+    return;
+  }
+
+  if (extractYouTubeVideoId(context.pageUrl) !== videoId || context.videoId !== videoId) {
+    return;
+  }
+
+  const result = context.panelText?.trim()
+    ? { transcript: context.panelText.trim(), title: undefined }
+    : await fetchTranscript(tabId, currentUrl, videoId, context, isStaleCopy);
+  if (!result || isStaleCopy()) return;
+  const { transcript, title: videoTitle } = result;
 
   let latestUrl: string | undefined;
   try {
@@ -912,9 +953,7 @@ export async function handleYouTubeTranscriptAction(
   }
 
   const title =
-    playerResponse.title ||
-    cleanYouTubePageTitle(context.pageTitle) ||
-    cleanYouTubePageTitle(tab?.title);
+    videoTitle || cleanYouTubePageTitle(context.pageTitle) || cleanYouTubePageTitle(tab?.title);
   const filename = buildTranscriptFilename(title);
 
   try {

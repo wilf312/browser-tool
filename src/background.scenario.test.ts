@@ -553,7 +553,11 @@ describe('YouTube transcript menu', () => {
 
     await vi.waitFor(() =>
       expect(toasts).toEqual([
-        { message: 'この動画には利用可能な字幕がありません', isError: true },
+        {
+          message:
+            '動画の概要欄で「文字起こしを表示」を押し、本文が出てからもう一度お試しください。',
+          isError: true,
+        },
       ]),
     );
     expect(chrome.offscreen.createDocument).not.toHaveBeenCalled();
