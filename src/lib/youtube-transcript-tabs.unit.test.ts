@@ -81,6 +81,24 @@ describe('readYouTubeCaptionContext (injected in MAIN world)', () => {
     vi.restoreAllMocks();
   });
 
+  it('reads only the expanded current video transcript without timestamps', () => {
+    document.body.innerHTML = `
+      <ytd-watch-flexy video-id="vid123">
+        <ytd-engagement-panel-section-list-renderer target-id="engagement-panel-searchable-transcript" visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED">
+          <ytd-transcript-segment-renderer><span>0:01</span><span class="segment-text"> 最初 </span></ytd-transcript-segment-renderer>
+          <ytd-transcript-segment-renderer><span class="segment-text">最後</span></ytd-transcript-segment-renderer>
+        </ytd-engagement-panel-section-list-renderer>
+      </ytd-watch-flexy>`;
+    expect(readYouTubeCaptionContext().panelText).toBe('最初\n最後');
+    document.querySelector('ytd-watch-flexy')?.setAttribute('video-id', 'other');
+    expect(readYouTubeCaptionContext().panelText).toBeFalsy();
+    document.querySelector('ytd-watch-flexy')?.setAttribute('video-id', 'vid123');
+    document
+      .querySelector('[target-id]')
+      ?.setAttribute('visibility', 'ENGAGEMENT_PANEL_VISIBILITY_HIDDEN');
+    expect(readYouTubeCaptionContext().panelText).toBeFalsy();
+  });
+
   it('reads the active player response, selected track, and tracklist without touching performance entries', () => {
     const player = document.createElement('div');
     player.id = 'movie_player';
@@ -501,6 +519,20 @@ describe('handleYouTubeTranscriptAction', () => {
     vi.restoreAllMocks();
   });
 
+  it('copies and saves the open panel without requesting captions', async () => {
+    wireClipboard(true);
+    const { fetchedUrls } = wirePageScripts({
+      context: makeContext({ panelText: '冒頭\n末尾', rawPlayerResponse: null }),
+      captionBody: { ok: false },
+    });
+    const tab = { id: 10, url: 'https://www.youtube.com/watch?v=vid123' };
+    await handleYouTubeTranscriptAction('copy', tab, tab.url);
+    await handleYouTubeTranscriptAction('save', tab, tab.url);
+    expect(copied).toEqual(['冒頭\n末尾']);
+    expect(downloads[0]).toMatchObject({ text: copied[0] });
+    expect(fetchedUrls).toEqual([]);
+  });
+
   it('produces the exact same timestamp-free transcript body for copy and save', async () => {
     wireClipboard(true);
     wirePageScripts({
@@ -588,8 +620,14 @@ describe('handleYouTubeTranscriptAction', () => {
     expect(downloads).toEqual([]);
     expect(chrome.offscreen.createDocument).not.toHaveBeenCalled();
     expect(toasts).toEqual([
-      { message: 'この動画には利用可能な字幕がありません', isError: true },
-      { message: 'この動画には利用可能な字幕がありません', isError: true },
+      {
+        message: '動画の概要欄で「文字起こしを表示」を押し、本文が出てからもう一度お試しください。',
+        isError: true,
+      },
+      {
+        message: '動画の概要欄で「文字起こしを表示」を押し、本文が出てからもう一度お試しください。',
+        isError: true,
+      },
     ]);
   });
 
@@ -616,8 +654,14 @@ describe('handleYouTubeTranscriptAction', () => {
     expect(copied).toEqual([]);
     expect(downloads).toEqual([]);
     expect(toasts).toEqual([
-      { message: 'この動画には利用可能な字幕がありません', isError: true },
-      { message: 'この動画には利用可能な字幕がありません', isError: true },
+      {
+        message: '動画の概要欄で「文字起こしを表示」を押し、本文が出てからもう一度お試しください。',
+        isError: true,
+      },
+      {
+        message: '動画の概要欄で「文字起こしを表示」を押し、本文が出てからもう一度お試しください。',
+        isError: true,
+      },
     ]);
   });
 
@@ -639,8 +683,14 @@ describe('handleYouTubeTranscriptAction', () => {
     expect(copied).toEqual([]);
     expect(downloads).toEqual([]);
     expect(toasts).toEqual([
-      { message: '文字起こしの取得に失敗しました', isError: true },
-      { message: '文字起こしの取得に失敗しました', isError: true },
+      {
+        message: '動画の概要欄で「文字起こしを表示」を押し、本文が出てからもう一度お試しください。',
+        isError: true,
+      },
+      {
+        message: '動画の概要欄で「文字起こしを表示」を押し、本文が出てからもう一度お試しください。',
+        isError: true,
+      },
     ]);
   });
 
@@ -680,7 +730,12 @@ describe('handleYouTubeTranscriptAction', () => {
     expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
 
     await handleYouTubeTranscriptAction('copy', { id: 16 }, 'https://www.youtube.com/');
-    expect(toasts).toEqual([{ message: '文字起こしの取得に失敗しました', isError: true }]);
+    expect(toasts).toEqual([
+      {
+        message: '動画の概要欄で「文字起こしを表示」を押し、本文が出てからもう一度お試しください。',
+        isError: true,
+      },
+    ]);
   });
 
   it('attempts notifyTab and logs instead of throwing when initial URL or context injection fails', async () => {
@@ -713,7 +768,12 @@ describe('handleYouTubeTranscriptAction', () => {
       { id: 17 },
       'https://www.youtube.com/watch?v=vid123',
     );
-    expect(toasts).toEqual([{ message: '文字起こしの取得に失敗しました', isError: true }]);
+    expect(toasts).toEqual([
+      {
+        message: '動画の概要欄で「文字起こしを表示」を押し、本文が出てからもう一度お試しください。',
+        isError: true,
+      },
+    ]);
 
     // 3. MAIN world context injection rejects while ISOLATED toast succeeds -> shows failure toast.
     toasts = [];
@@ -734,7 +794,12 @@ describe('handleYouTubeTranscriptAction', () => {
       { id: 17 },
       'https://www.youtube.com/watch?v=vid123',
     );
-    expect(toasts).toEqual([{ message: '文字起こしの取得に失敗しました', isError: true }]);
+    expect(toasts).toEqual([
+      {
+        message: '動画の概要欄で「文字起こしを表示」を押し、本文が出てからもう一度お試しください。',
+        isError: true,
+      },
+    ]);
   });
 
   it('aborts copy without touching clipboard or toast when invalidated mid-flight', async () => {
@@ -851,7 +916,12 @@ describe('handleYouTubeTranscriptAction', () => {
     );
     expect(disallowed.fetchedUrls).toEqual([]);
     expect(copied).toEqual([]);
-    expect(toasts).toEqual([{ message: '文字起こしの取得に失敗しました', isError: true }]);
+    expect(toasts).toEqual([
+      {
+        message: '動画の概要欄で「文字起こしを表示」を押し、本文が出てからもう一度お試しください。',
+        isError: true,
+      },
+    ]);
   });
 
   it('handles HTML fallback failures, missing or mismatched HTML videoIds, caption fetch errors, and notification errors safely', async () => {
@@ -867,7 +937,10 @@ describe('handleYouTubeTranscriptAction', () => {
       { id: 18 },
       'https://www.youtube.com/watch?v=vid123',
     );
-    expect(toasts.at(-1)).toEqual({ message: '文字起こしの取得に失敗しました', isError: true });
+    expect(toasts.at(-1)).toEqual({
+      message: '動画の概要欄で「文字起こしを表示」を押し、本文が出てからもう一度お試しください。',
+      isError: true,
+    });
 
     // 2. HTML fetch returns a different videoId
     wirePageScripts({
@@ -885,7 +958,10 @@ describe('handleYouTubeTranscriptAction', () => {
       { id: 19 },
       'https://www.youtube.com/watch?v=expectedId',
     );
-    expect(toasts.at(-1)).toEqual({ message: '文字起こしの取得に失敗しました', isError: true });
+    expect(toasts.at(-1)).toEqual({
+      message: '動画の概要欄で「文字起こしを表示」を押し、本文が出てからもう一度お試しください。',
+      isError: true,
+    });
 
     // 2b. HTML fetch omits videoId entirely (must also be rejected)
     wirePageScripts({
@@ -905,7 +981,10 @@ describe('handleYouTubeTranscriptAction', () => {
       'https://www.youtube.com/watch?v=expectedId',
     );
     expect(copied).toEqual([]);
-    expect(toasts.at(-1)).toEqual({ message: '文字起こしの取得に失敗しました', isError: true });
+    expect(toasts.at(-1)).toEqual({
+      message: '動画の概要欄で「文字起こしを表示」を押し、本文が出てからもう一度お試しください。',
+      isError: true,
+    });
 
     // 3. fetchTextInPage rejects, fetchCaptionBodyInPage rejects, and showToastInPage rejects
     chrome.scripting.executeScript.mockImplementation(async (injection) => {
@@ -943,7 +1022,10 @@ describe('handleYouTubeTranscriptAction', () => {
       { id: 21 },
       'https://www.youtube.com/watch?v=vid123',
     );
-    expect(toasts.at(-1)).toEqual({ message: '文字起こしの取得に失敗しました', isError: true });
+    expect(toasts.at(-1)).toEqual({
+      message: '動画の概要欄で「文字起こしを表示」を押し、本文が出てからもう一度お試しください。',
+      isError: true,
+    });
     expect(downloads).toEqual([]);
     expect(logged).toHaveBeenCalled();
   });

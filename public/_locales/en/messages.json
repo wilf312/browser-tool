@@ -364,11 +364,11 @@
     "description": "Toast shown after saving the YouTube transcript as a text file."
   },
   "youtube_transcript_none": {
-    "message": "No transcript is available for this video",
+    "message": "Open “Show transcript” in the video description, wait for the text to appear, then try again.",
     "description": "Toast shown when the YouTube video has no usable captions."
   },
   "youtube_transcript_failed": {
-    "message": "Could not get the transcript",
+    "message": "Open “Show transcript” in the video description, wait for the text to appear, then try again.",
     "description": "Toast shown when fetching or reading the YouTube transcript failed."
   },
   "youtube_transcript_copy_failed": {

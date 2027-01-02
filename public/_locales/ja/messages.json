@@ -364,11 +364,11 @@
     "description": "Toast shown after saving the YouTube transcript as a text file."
   },
   "youtube_transcript_none": {
-    "message": "この動画には利用可能な字幕がありません",
+    "message": "動画の概要欄で「文字起こしを表示」を押し、本文が出てからもう一度お試しください。",
     "description": "Toast shown when the YouTube video has no usable captions."
   },
   "youtube_transcript_failed": {
-    "message": "文字起こしの取得に失敗しました",
+    "message": "動画の概要欄で「文字起こしを表示」を押し、本文が出てからもう一度お試しください。",
     "description": "Toast shown when fetching or reading the YouTube transcript failed."
   },
   "youtube_transcript_copy_failed": {
